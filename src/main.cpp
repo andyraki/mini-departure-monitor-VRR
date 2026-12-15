@@ -70,11 +70,21 @@ constexpr int16_t kDisplayInsetPx = 4;  // Approx. 1 mm on this panel.
 constexpr int16_t kSetupQrSize = 100;
 constexpr uint8_t kSetupQrVersion = 3;
 constexpr uint8_t kSetupQrQuietZone = 4;
-constexpr char kVrsLegacyPrefix[] = "https://www.vrs.de/am/s/";
-constexpr char kVrsRequestPrefix[] =
-    "https://www.vrs.de/index.php?eID=tx_vrsinfo_departuremonitor&i=";
+// changed start
+constexpr char kVrrFrontendHttpsPrefix[] =
+    "https://abfahrtsmonitor.vrr.de/monitor/";
+constexpr char kVrrFrontendHttpPrefix[] =
+    "http://abfahrtsmonitor.vrr.de/monitor/";
+// Frontend URL as shown in the browser: https://abfahrtsmonitor.vrr.de/?id=<id>#/monitor
+constexpr char kVrrFrontendIdPrefix[] = "https://abfahrtsmonitor.vrr.de/?id=";
+// Monitor configuration (GET), key is either the 32-hex short link or the id.
+constexpr char kVrrRequestPrefix[] =
+    "https://abfahrtsmonitor.vrr.de/backend/api/monitors/";
+// Departure table (POST, form-encoded).
+constexpr char kVrrTableUrl[] =
+    "https://abfahrtsmonitor.vrr.de/backend/api/stations/table";
 constexpr char kGithubLatestReleaseUrl[] =
-    "https://api.github.com/repos/mytzn/mini-departure-monitor/releases/latest";
+    "https://api.github.com/repos/andyraki/mini-departure-monitor-VRR/releases/latest";
 constexpr size_t kVrsHashLength = 32;
 constexpr size_t kMaxDepartures = 3;
 constexpr size_t kDepartureLineLen = 64;
@@ -119,6 +129,7 @@ constexpr time_t kMinValidEpoch = 1700000000;
 constexpr int kPastDepartureGraceMinutes = 2;
 constexpr size_t kWifiBssidLength = 6;
 constexpr size_t kJsonDocCapDepartures = 24 * 1024;
+constexpr size_t kJsonDocCapMonitorConfig = 8 * 1024;
 constexpr size_t kJsonDocCapStationsNvs = 4 * 1024;
 constexpr size_t kJsonDocCapStationsSave = 4 * 1024;
 constexpr size_t kJsonDocCapConfigResponse = 4 * 1024;
@@ -461,6 +472,9 @@ int computeMinutesUntilFallback(int target_minutes_of_day,
                                 int day_offset);
 String extractStringFromVariant(JsonVariantConst value);
 String extractTimeFromVariant(JsonVariantConst value);
+String extractEfaClock(JsonVariantConst dt_var);
+String extractFlatClock(JsonObjectConst event, const char *hour_key,
+                        const char *minute_key);
 String extractEstimateTime(JsonObjectConst event);
 String extractPlannedTime(JsonObjectConst event);
 bool extractCountdownMinutes(JsonObjectConst event, int &minutes);
@@ -470,6 +484,26 @@ bool isEventCancelled(JsonObjectConst event);
 bool extractDelayedFlag(JsonObjectConst event,
                         int planned_minutes_of_day,
                         int estimate_minutes_of_day);
+// Shorten text to at most max_chars characters (UTF-8 aware, "." as ellipsis).
+String truncateUtf8(const String &text, int max_chars) {
+  if (max_chars <= 0) return "";
+  int chars = 0;
+  size_t i = 0;
+  size_t cut = 0;  // byte index after (max_chars - 1) characters
+  while (i < text.length()) {
+    if (chars == max_chars - 1) cut = i;
+    const unsigned char c = static_cast<unsigned char>(text[i]);
+    size_t len = 1;
+    if (c >= 0xF0) len = 4;
+    else if (c >= 0xE0) len = 3;
+    else if (c >= 0xC0) len = 2;
+    i += len;
+    chars++;
+  }
+  if (chars <= max_chars) return text;
+  return text.substring(0, cut) + ".";
+}
+
 bool buildDepartureLine(JsonObjectConst event,
                         const struct tm &now,
                         time_t now_epoch,
@@ -1104,32 +1138,88 @@ String extractVrsHash(const String &url, const char *prefix) {
   return hash;
 }
 
+static String urlDecodeBasic(const String &in) {
+  String out;
+  for (size_t i = 0; i < in.length(); ++i) {
+    const char c = in[i];
+    if (c == '%' && i + 2 < in.length() + 0 && isxdigit((unsigned char)in[i + 1]) &&
+        isxdigit((unsigned char)in[i + 2])) {
+      char hex[3] = {in[i + 1], in[i + 2], 0};
+      out += static_cast<char>(strtol(hex, nullptr, 16));
+      i += 2;
+    } else {
+      out += c;
+    }
+  }
+  return out;
+}
+
+static bool isValidVrrId(const String &id) {
+  if (id.length() < 16 || id.length() > 64) return false;
+  for (size_t i = 0; i < id.length(); ++i) {
+    const char c = id[i];
+    if (!(isalnum((unsigned char)c) || c == '+' || c == '/' || c == '=' ||
+          c == '_' || c == '-')) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Returns the monitor key: 32-hex short link, or the base64-like id from ?id=...
+static String extractVrrKey(const String &url) {
+  if (url.isEmpty()) return "";
+  const int id_pos = url.indexOf("?id=");
+  if (id_pos >= 0 && url.indexOf("abfahrtsmonitor.vrr.de") >= 0) {
+    String rest = url.substring(id_pos + 4);
+    int end = rest.length();
+    const int hash_pos = rest.indexOf('#');
+    if (hash_pos >= 0 && hash_pos < end) end = hash_pos;
+    const int amp_pos = rest.indexOf('&');
+    if (amp_pos >= 0 && amp_pos < end) end = amp_pos;
+    const String id = urlDecodeBasic(rest.substring(0, end));
+    if (isValidVrrId(id)) return id;
+    return "";
+  }
+  const char *prefixes[] = {kVrrFrontendHttpsPrefix, kVrrFrontendHttpPrefix,
+                            kVrrRequestPrefix};
+  for (const char *prefix : prefixes) {
+    if (!url.startsWith(prefix)) continue;
+    const size_t prefix_len = strlen(prefix);
+    String rest = url.substring(prefix_len);
+    int end = rest.length();
+    const int q = rest.indexOf('?');
+    if (q >= 0 && q < end) end = q;
+    const int h = rest.indexOf('#');
+    if (h >= 0 && h < end) end = h;
+    rest = urlDecodeBasic(rest.substring(0, end));
+    if (isHex32(rest)) return rest;
+    if (isValidVrrId(rest)) return rest;
+    return "";
+  }
+  return "";
+}
+
 bool normalizeStationUrls(String &abfahrts_url, String &request_url) {
   abfahrts_url.trim();
   request_url.trim();
 
-  String hash;
-  if (abfahrts_url.length() > 0) {
-    hash = extractVrsHash(abfahrts_url, kVrsLegacyPrefix);
-    if (hash.isEmpty()) {
-      hash = extractVrsHash(abfahrts_url, kVrsRequestPrefix);
-    }
+  String key = extractVrrKey(abfahrts_url);
+  if (key.isEmpty()) {
+    key = extractVrrKey(request_url);
   }
-  if (hash.isEmpty() && request_url.length() > 0) {
-    hash = extractVrsHash(request_url, kVrsRequestPrefix);
-    if (hash.isEmpty()) {
-      hash = extractVrsHash(request_url, kVrsLegacyPrefix);
-    }
-  }
-
-  if (hash.isEmpty()) {
+  if (key.isEmpty()) {
     abfahrts_url = "";
     request_url = "";
     return false;
   }
 
-  abfahrts_url = String(kVrsLegacyPrefix) + hash;
-  request_url = String(kVrsRequestPrefix) + hash;
+  if (isHex32(key)) {
+    abfahrts_url = String(kVrrFrontendHttpsPrefix) + key;
+  } else {
+    abfahrts_url = String(kVrrFrontendIdPrefix) + key + "#/monitor";
+  }
+  request_url = String(kVrrRequestPrefix) + key;
   return true;
 }
 
@@ -1162,6 +1252,17 @@ bool extractHourMinute(const String &text, int &hour, int &minute) {
 }
 
 bool extractUnixTimestamp(JsonVariantConst value, time_t &timestamp) {
+  if (value.is<const char*>()) {
+    const char *text = value.as<const char*>();
+    char *end = nullptr;
+    const long long parsed = text ? strtoll(text, &end, 10) : 0;
+    if (text == nullptr || end == text || *end != '\0' ||
+        parsed < kMinValidEpoch) {
+      return false;
+    }
+    timestamp = static_cast<time_t>(parsed);
+    return true;
+  }
   if (!(value.is<long long>() || value.is<unsigned long long>() ||
         value.is<long>() || value.is<unsigned long>() ||
         value.is<int>() || value.is<unsigned int>())) {
@@ -1184,6 +1285,7 @@ bool extractUnixTimestamp(JsonVariantConst value, time_t &timestamp) {
 }
 
 bool extractDepartureTimestamp(JsonObjectConst event, time_t &timestamp) {
+  if (extractUnixTimestamp(event["fullTime"], timestamp)) return true;
   if (extractUnixTimestamp(event["departure"]["timestamp"], timestamp)) return true;
   if (extractUnixTimestamp(event["departure"]["time"], timestamp)) return true;
   if (extractUnixTimestamp(event["timestamp"], timestamp)) return true;
@@ -1295,8 +1397,58 @@ String extractTimeFromVariant(JsonVariantConst value) {
   return "";
 }
 
+// EFA time object, e.g. {"year":"2026","month":"11","day":"29",
+// "hour":"17","minute":"5"}. hour/minute may be strings or numbers.
+String extractEfaClock(JsonVariantConst dt_var) {
+  if (!dt_var.is<JsonObjectConst>()) {
+    return "";
+  }
+  JsonObjectConst dt = dt_var.as<JsonObjectConst>();
+  const String hour_text = extractStringFromVariant(dt["hour"]);
+  const String minute_text = extractStringFromVariant(dt["minute"]);
+  if (hour_text.isEmpty() || minute_text.isEmpty() ||
+      hour_text.length() > 2 || minute_text.length() > 2) {
+    return "";
+  }
+  for (size_t i = 0; i < hour_text.length(); ++i) {
+    if (!isdigit(static_cast<unsigned char>(hour_text[i]))) return "";
+  }
+  for (size_t i = 0; i < minute_text.length(); ++i) {
+    if (!isdigit(static_cast<unsigned char>(minute_text[i]))) return "";
+  }
+  const int hour = hour_text.toInt();
+  const int minute = minute_text.toInt();
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+    return "";
+  }
+  char buf[6];
+  snprintf(buf, sizeof(buf), "%02d:%02d", hour, minute);
+  return String(buf);
+}
+
+// VRR monitor format: flat "hour"/"minute" strings (real time) and
+// "orgHour"/"orgMinute" (planned) directly on the departure entry.
+String extractFlatClock(JsonObjectConst event, const char *hour_key,
+                        const char *minute_key) {
+  const String h = extractStringFromVariant(event[hour_key]);
+  const String m = extractStringFromVariant(event[minute_key]);
+  if (h.isEmpty() || m.isEmpty() || h.length() > 2 || m.length() > 2) return "";
+  const int hour = h.toInt();
+  const int minute = m.toInt();
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return "";
+  char buf[6];
+  snprintf(buf, sizeof(buf), "%02d:%02d", hour, minute);
+  return String(buf);
+}
+
 String extractEstimateTime(JsonObjectConst event) {
-  String time_text = extractTimeFromVariant(event["departure"]["estimate"]);
+  String time_text = extractFlatClock(event, "hour", "minute");
+  if (!time_text.isEmpty()) return time_text;
+  time_text = extractEfaClock(event["realDateTime"]);
+  if (!time_text.isEmpty()) return time_text;
+  time_text = extractEfaClock(event["dateTime"]);
+  if (!time_text.isEmpty()) return time_text;
+  time_text = extractTimeFromVariant(event["departure"]["estimate"]);
   if (!time_text.isEmpty()) return time_text;
   time_text = extractTimeFromVariant(event["departure"]["timetable"]);
   if (!time_text.isEmpty()) return time_text;
@@ -1344,7 +1496,11 @@ String extractEstimateTime(JsonObjectConst event) {
 }
 
 String extractPlannedTime(JsonObjectConst event) {
-  String time_text = extractTimeFromVariant(event["departure"]["timetable"]);
+  String time_text = extractFlatClock(event, "orgHour", "orgMinute");
+  if (!time_text.isEmpty()) return time_text;
+  time_text = extractEfaClock(event["dateTime"]);
+  if (!time_text.isEmpty()) return time_text;
+  time_text = extractTimeFromVariant(event["departure"]["timetable"]);
   if (!time_text.isEmpty()) return time_text;
   time_text = extractTimeFromVariant(event["departure"]["estimate"]);
   if (!time_text.isEmpty()) return time_text;
@@ -1372,6 +1528,13 @@ String extractPlannedTime(JsonObjectConst event) {
 }
 
 bool extractCountdownMinutes(JsonObjectConst event, int &minutes) {
+  if (event["countdown"].is<const char*>()) {
+    const char *text = event["countdown"].as<const char*>();
+    if (text != nullptr && text[0] != '\0') {
+      minutes = atoi(text);
+      return minutes >= 0;
+    }
+  }
   if (event["estimated"].is<int>()) {
     const int value = event["estimated"].as<int>();
     if (value >= 0 && value <= 24 * 60) {
@@ -1433,6 +1596,13 @@ bool extractCountdownMinutes(JsonObjectConst event, int &minutes) {
 
 String extractLineNumber(JsonObjectConst event) {
   String line;
+  if (event["servingLine"].is<JsonObjectConst>()) {
+    JsonObjectConst serving = event["servingLine"].as<JsonObjectConst>();
+    line = extractStringFromVariant(serving["number"]);
+    if (!line.isEmpty()) return line;
+    line = extractStringFromVariant(serving["symbol"]);
+    if (!line.isEmpty()) return line;
+  }
   if (event["line"].is<const char*>()) {
     return String(event["line"].as<const char*>());
   }
@@ -1462,6 +1632,11 @@ String extractLineNumber(JsonObjectConst event) {
 
 String extractDirection(JsonObjectConst event) {
   String direction;
+  if (event["servingLine"].is<JsonObjectConst>()) {
+    JsonObjectConst serving = event["servingLine"].as<JsonObjectConst>();
+    direction = extractStringFromVariant(serving["direction"]);
+    if (!direction.isEmpty()) return direction;
+  }
   if (event["direction"].is<const char*>()) {
     return String(event["direction"].as<const char*>());
   }
@@ -1503,6 +1678,10 @@ bool extractDelayedFlag(JsonObjectConst event,
     JsonObjectConst dep_obj = event["departure"].as<JsonObjectConst>();
     if (dep_obj["delayed"].is<bool>()) return dep_obj["delayed"].as<bool>();
     if (dep_obj["delay"].is<int>()) return dep_obj["delay"].as<int>() > 0;
+  }
+  if (event["delay"].is<const char*>()) {
+    const char *text = event["delay"].as<const char*>();
+    if (text != nullptr && text[0] != '\0') return atoi(text) > 0;
   }
   if (event["delayed"].is<bool>()) return event["delayed"].as<bool>();
   if (event["isDelayed"].is<bool>()) return event["isDelayed"].as<bool>();
@@ -1617,12 +1796,196 @@ bool buildDepartureLine(JsonObjectConst event,
     snprintf(minutes_buf, sizeof(minutes_buf), "--");
   }
 
+  // The 7x13 font is 7 px per character; keep the whole line inside the
+  // content area by shortening the direction when needed.
+  {
+    const DisplayContentRect rect =
+        makeDisplayContentRect(display.width(), display.height());
+    const int max_chars = (rect.right - rect.left) / 7;
+    // "(" line ") " <direction> " " time " (" +/- minutes ")"
+    const int fixed_chars = 1 + static_cast<int>(line.length()) + 2 + 1 +
+                            5 + 2 + static_cast<int>(strlen(delay_prefix)) +
+                            static_cast<int>(strlen(minutes_buf)) + 1;
+    direction = truncateUtf8(direction, max_chars - fixed_chars);
+  }
+
   snprintf(out_line, out_len, "(%s) %s %s (%s%s)",
            line.c_str(),
            direction.c_str(),
            estimate_buf,
            delay_prefix,
            minutes_buf);
+  return true;
+}
+
+static String urlEncodeForm(const String &in) {
+  static const char *kHex = "0123456789ABCDEF";
+  String out;
+  out.reserve(in.length() + 16);
+  for (size_t i = 0; i < in.length(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(in[i]);
+    if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
+      out += static_cast<char>(c);
+    } else if (c == ' ') {
+      out += '+';
+    } else {
+      out += '%';
+      out += kHex[c >> 4];
+      out += kHex[c & 0x0F];
+    }
+  }
+  return out;
+}
+
+static void appendFormField(String &body, const char *name,
+                            const String &value) {
+  if (body.length() > 0) body += '&';
+  body += urlEncodeForm(String(name));
+  body += '=';
+  body += urlEncodeForm(value);
+}
+
+// GET (post_body == nullptr) or POST a URL and parse the JSON response with a
+// filter. Handles chunked and non-chunked responses.
+static DeserializationError vrrFetchJson(const String &url,
+                                         const String *post_body,
+                                         JsonDocument &doc,
+                                         const JsonDocument &filter,
+                                         int &http_code) {
+  WiFiClientSecure client;
+  client.setInsecure();
+  HTTPClient http;
+  http.setTimeout(kDepartureFetchTimeoutMs);
+  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  http.setUserAgent("Mozilla/5.0");
+  // HTTP/1.0 avoids chunked transfer encoding so we can parse from the stream.
+  http.useHTTP10(true);
+  http_code = -1;
+  if (!http.begin(client, url)) {
+    LOG_ERROR("Departure fetch failed: HTTP begin");
+    return DeserializationError::InvalidInput;
+  }
+  static const char *kHeaderKeys[] = {"Content-Type", "Transfer-Encoding",
+                                      "Location"};
+  http.collectHeaders(kHeaderKeys,
+                      sizeof(kHeaderKeys) / sizeof(kHeaderKeys[0]));
+  http.addHeader("Accept", "application/json");
+  http.addHeader("Accept-Encoding", "identity");
+  if (post_body != nullptr) {
+    http.addHeader("Content-Type",
+                   "application/x-www-form-urlencoded; charset=UTF-8");
+    http_code = http.POST(*post_body);
+  } else {
+    http_code = http.GET();
+  }
+  LOG_DEBUG("Departure %s %s -> HTTP %d content-type=%s",
+            post_body != nullptr ? "POST" : "GET", url.c_str(), http_code,
+            http.header("Content-Type").c_str());
+  if (http_code != HTTP_CODE_OK) {
+    if (http_code > 0) {
+      LOG_ERROR("Departure HTTP status=%d, location=%s", http_code,
+                http.header("Location").c_str());
+    }
+    http.end();
+    return DeserializationError::InvalidInput;
+  }
+
+  DeserializationError err = DeserializationError::Ok;
+  if (http.header("Transfer-Encoding").equalsIgnoreCase("chunked")) {
+    const String payload = http.getString();
+    LOG_DEBUG("Departure payload bytes(decoded)=%u",
+              static_cast<unsigned>(payload.length()));
+    err = deserializeJson(doc, payload, DeserializationOption::Filter(filter));
+  } else {
+    WiFiClient *stream = http.getStreamPtr();
+    if (stream == nullptr) {
+      http.end();
+      LOG_ERROR("Departure fetch failed: missing HTTP stream");
+      return DeserializationError::InvalidInput;
+    }
+    err = deserializeJson(doc, *stream, DeserializationOption::Filter(filter));
+  }
+  http.end();
+  return err;
+}
+
+// Step 1: load the monitor config and build the form body for the table POST.
+static bool buildVrrTableBody(const String &monitor_url, String &body) {
+  JsonDocument filter;
+  JsonObject w = filter["widgets"].add<JsonObject>();
+  w["widget_type"] = true;
+  w["stationId"] = true;
+  w["stationName"] = true;
+  w["transport"] = true;
+  w["useAllLines"] = true;
+  w["linesFilter"] = true;
+  w["rowCount"] = true;
+  w["platformVisibility"] = true;
+  w["optimizedForStation"] = true;
+  w["distance"] = true;
+  w["marquee"] = true;
+  w["refreshInterval"] = true;
+
+  CappedJsonAllocator alloc(kJsonDocCapMonitorConfig);
+  JsonDocument doc(&alloc);
+  int code = 0;
+  const DeserializationError err =
+      vrrFetchJson(monitor_url, nullptr, doc, filter, code);
+  if (err != DeserializationError::Ok) {
+    LOG_ERROR("Monitor config failed: %s (HTTP %d, json_mem=%u/%u)",
+              err.c_str(), code, static_cast<unsigned>(alloc.usedBytes()),
+              static_cast<unsigned>(alloc.limitBytes()));
+    return false;
+  }
+  if (!doc["widgets"].is<JsonArrayConst>()) {
+    LOG_ERROR("Monitor config has no widgets array");
+    return false;
+  }
+  JsonObjectConst widget;
+  for (JsonObjectConst candidate : doc["widgets"].as<JsonArrayConst>()) {
+    const String type = extractStringFromVariant(candidate["widget_type"]);
+    if (type.isEmpty() || type == "departure") {
+      widget = candidate;
+      break;
+    }
+  }
+  if (widget.isNull()) {
+    LOG_ERROR("Monitor config has no departure widget");
+    return false;
+  }
+  const String station_id = extractStringFromVariant(widget["stationId"]);
+  if (station_id.isEmpty()) {
+    LOG_ERROR("Monitor config widget has no stationId");
+    return false;
+  }
+  int row_count = widget["rowCount"].is<int>() ? widget["rowCount"].as<int>() : 4;
+  if (row_count < static_cast<int>(kMaxDepartures) + 2) {
+    row_count = static_cast<int>(kMaxDepartures) + 2;  // spare for cancelled
+  }
+  auto field = [&](const char *key, const char *fallback) {
+    const String v = extractStringFromVariant(widget[key]);
+    return v.isEmpty() ? String(fallback) : v;
+  };
+
+  body = "";
+  appendFormField(body, "table[departure][stationId]", station_id);
+  appendFormField(body, "table[departure][stationName]",
+                  extractStringFromVariant(widget["stationName"]));
+  appendFormField(body, "table[departure][platformVisibility]",
+                  field("platformVisibility", "0"));
+  appendFormField(body, "table[departure][transport]", field("transport", ""));
+  appendFormField(body, "table[departure][useAllLines]",
+                  field("useAllLines", "0"));
+  appendFormField(body, "table[departure][linesFilter]",
+                  field("linesFilter", "[]"));
+  appendFormField(body, "table[departure][optimizedForStation]",
+                  field("optimizedForStation", "0"));
+  appendFormField(body, "table[departure][rowCount]", String(row_count));
+  appendFormField(body, "table[departure][refreshInterval]",
+                  field("refreshInterval", "60"));
+  appendFormField(body, "table[departure][distance]", field("distance", "0"));
+  appendFormField(body, "table[departure][marquee]", field("marquee", "1"));
+  appendFormField(body, "table[sortBy]", "0");
   return true;
 }
 
@@ -1647,83 +2010,37 @@ bool updateDeparturesForStation(size_t station_index, const struct tm &now) {
   }
 
   LOG_DEBUG("Fetching departures for station %u: %s",
-            static_cast<unsigned>(station_index),
-            request_url.c_str());
-  WiFiClientSecure client;
-  client.setInsecure();
-  HTTPClient http;
-  http.setTimeout(kDepartureFetchTimeoutMs);
-  http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
-  http.setUserAgent("Mozilla/5.0");
-  if (!http.begin(client, request_url)) {
-    LOG_ERROR("Departure fetch failed: HTTP begin");
-    snprintf(departure_lines[0], kDepartureLineLen, "Keine Abfahrten");
-    return false;
-  }
-  static const char *kHeaderKeys[] = {
-      "Content-Type",
-      "Content-Encoding",
-      "Location",
-      "Transfer-Encoding",
-  };
-  http.collectHeaders(kHeaderKeys,
-                      sizeof(kHeaderKeys) / sizeof(kHeaderKeys[0]));
-  http.addHeader("Accept", "application/json");
-  http.addHeader("Accept-Encoding", "identity");
-  const int http_code = http.GET();
-  LOG_DEBUG("Departure HTTP code=%d", http_code);
-  if (http_code != HTTP_CODE_OK) {
-    if (http_code > 0) {
-      LOG_ERROR("Departure HTTP status=%d, location=%s",
-                http_code,
-                http.header("Location").c_str());
-    }
-    http.end();
-    LOG_ERROR("Departure fetch failed: HTTP code=%d", http_code);
+            static_cast<unsigned>(station_index), request_url.c_str());
+
+  String post_body;
+  if (!buildVrrTableBody(request_url, post_body)) {
     snprintf(departure_lines[0], kDepartureLineLen, "Keine Abfahrten");
     return false;
   }
 
-  LOG_DEBUG("Departure content-type=%s",
-            http.header("Content-Type").c_str());
-  LOG_DEBUG("Departure content-encoding=%s",
-            http.header("Content-Encoding").c_str());
-  const String transfer_encoding = http.header("Transfer-Encoding");
-  LOG_DEBUG("Departure transfer-encoding=%s",
-            transfer_encoding.c_str());
-
-  const int payload_size = http.getSize();
-  if (payload_size >= 0) {
-    LOG_DEBUG("Departure payload bytes=%d", payload_size);
-  } else {
-    LOG_DEBUG("Departure payload bytes=unknown (chunked)");
-  }
+  JsonDocument filter;
+  JsonObject f = filter["departureData"].add<JsonObject>();
+  f["lineNumber"] = true;
+  f["name"] = true;
+  f["direction"] = true;
+  f["hour"] = true;
+  f["minute"] = true;
+  f["orgHour"] = true;
+  f["orgMinute"] = true;
+  f["countdown"] = true;
+  f["delay"] = true;
+  f["fullTime"] = true;
+  f["orgFullTime"] = true;
 
   CappedJsonAllocator json_alloc(kJsonDocCapDepartures);
   JsonDocument doc(&json_alloc);
-  DeserializationError err = DeserializationError::Ok;
-  if (transfer_encoding.equalsIgnoreCase("chunked")) {
-    // ESP32 HTTPClient decodes chunked transfer in getString()/writeToStream().
-    // Direct stream deserialization would see raw chunk frames.
-    const String payload = http.getString();
-    LOG_DEBUG("Departure payload bytes(decoded)=%u",
-              static_cast<unsigned>(payload.length()));
-    err = deserializeJson(doc, payload);
-    http.end();
-  } else {
-    WiFiClient *stream = http.getStreamPtr();
-    if (stream == nullptr) {
-      http.end();
-      LOG_ERROR("Departure fetch failed: missing HTTP stream");
-      snprintf(departure_lines[0], kDepartureLineLen, "Keine Abfahrten");
-      return false;
-    }
-    err = deserializeJson(doc, *stream);
-    http.end();
-  }
+  int http_code = 0;
+  const String table_url(kVrrTableUrl);
+  const DeserializationError err =
+      vrrFetchJson(table_url, &post_body, doc, filter, http_code);
   if (err != DeserializationError::Ok) {
-    LOG_ERROR("Departure JSON parse failed: %s (json_mem=%u/%u)",
-              err.c_str(),
+    LOG_ERROR("Departure JSON failed: %s (HTTP %d, json_mem=%u/%u)",
+              err.c_str(), http_code,
               static_cast<unsigned>(json_alloc.usedBytes()),
               static_cast<unsigned>(json_alloc.limitBytes()));
     snprintf(departure_lines[0], kDepartureLineLen, "Keine Abfahrten");
@@ -1736,15 +2053,14 @@ bool updateDeparturesForStation(size_t station_index, const struct tm &now) {
     snprintf(departure_lines[0], kDepartureLineLen, "Keine Abfahrten");
     return false;
   }
-  if (!doc["events"].is<JsonArray>()) {
-    LOG_ERROR("Departure JSON missing events array");
+  if (!doc["departureData"].is<JsonArrayConst>()) {
+    LOG_ERROR("Departure JSON missing departureData array");
     snprintf(departure_lines[0], kDepartureLineLen, "Keine Abfahrten");
     return false;
   }
 
-  const JsonArrayConst events = doc["events"].as<JsonArrayConst>();
-  LOG_DEBUG("Departure events=%u",
-            static_cast<unsigned>(events.size()));
+  const JsonArrayConst events = doc["departureData"].as<JsonArrayConst>();
+  LOG_DEBUG("Departure events=%u", static_cast<unsigned>(events.size()));
   const time_t now_epoch = time(nullptr);
   size_t count = 0;
   for (JsonObjectConst event : events) {
@@ -1753,8 +2069,7 @@ bool updateDeparturesForStation(size_t station_index, const struct tm &now) {
     }
     if (buildDepartureLine(event, now, now_epoch, departure_lines[count],
                            kDepartureLineLen)) {
-      LOG_DEBUG("Departure[%u]: %s",
-                static_cast<unsigned>(count),
+      LOG_DEBUG("Departure[%u]: %s", static_cast<unsigned>(count),
                 departure_lines[count]);
       count++;
     }
@@ -4814,7 +5129,6 @@ void loop() {
   if (manual_hold_sleep_requested && current_mode == DeviceMode::Sleep &&
       !force_setup_screen) {
     resetSleepPlanningState();
-    drawDeepSleepScreen(LongSleepScreenKind::ManualAllDay, nullptr);
     enterDeepSleepUntilKey("manual key2");
     return;
   }

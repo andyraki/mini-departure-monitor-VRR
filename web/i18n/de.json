@@ -8,7 +8,7 @@
   },
   "header": {
     "brandTagline": "Verbinde deinen Mini-Abfahrtsmonitor mit deinem WiFi und richte deine Haltestellen ein.",
-    "logoAriaLabel": "VRS Logo"
+    "logoAriaLabel": "VRR Logo"
   },
   "wifi": {
     "title": "WiFi Einstellungen",
@@ -64,7 +64,7 @@
   },
   "stations": {
     "title": "Haltestellen",
-    "step1Link": "VRS Webseite besuchen",
+    "step1Link": "VRR Webseite besuchen",
     "step2": "Abfahrtsmonitor konfigurieren",
     "step3": "Link hier einfügen und Haltestelle benennen",
     "save": "Haltestellen speichern",
@@ -76,11 +76,11 @@
     "saved": "Haltestellen gespeichert.",
     "saveFailed": "Speichern fehlgeschlagen",
     "tooMany": "Nur {{maxStations}} Haltestellen sind erlaubt.",
-    "validationError": "Bitte Name und Abfahrts-URL für jede Haltestelle ausfüllen. Die URL muss die 32-stellige ID enthalten (https://www.vrs.de/am/s/... oder ...&i=...).",
+    "validationError": "Bitte Name und Abfahrts-URL für jede Haltestelle ausfüllen. Die URL muss die 32-stellige ID enthalten (https://abfahrtsmonitor.vrr.de/monitor/... oder https://abfahrtsmonitor.vrr.de/?id=...).",
     "nameLabel": "Name",
-    "namePlaceholder": "KVB Haltestelle",
+    "namePlaceholder": "VRR Haltestelle",
     "urlLabel": "Abfahrts-URL",
-    "urlPlaceholder": "https://www.vrs.de/am/s/...",
+    "urlPlaceholder": "https://abfahrtsmonitor.vrr.de/monitor/...",
     "remove": "Entfernen"
   },
   "power": {
@@ -165,7 +165,7 @@
     "close": "Schließen"
   },
   "footer": {
-    "note": "Mini Departures · v__APP_VERSION__ · Made by <a href=\"https://github.com/mytzn/mini-departure-monitor\" target=\"_blank\" rel=\"noreferrer\">@mytzn</a>"
+    "note": "Mini Departures · v__APP_VERSION__ · Made by <a href=\"https://github.com/andyraki/mini-departure-monitor-VRR\" target=\"_blank\" rel=\"noreferrer\">@andyraki</a>"
   },
   "common": {
     "failedToLoadConfig": "Konfiguration konnte nicht geladen werden.",
