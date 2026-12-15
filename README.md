@@ -1,4 +1,8 @@
-# Train/Bus Mini Departure Monitor
+# Train/Bus Mini Departure Monitor for VRR (Verkehrsverbund Rhein-Ruhr)
+
+This software is based on https://github.com/mytzn/mini-departure-monitor (VRS).
+
+3D-models can find on https://makerworld.com/de/models/2571782-mini-train-bus-departure-monitor#profileId-2835159
 
 This project turns a small ESP32-based ePaper device into a dedicated public transit departure board for your home or desk. Instead of unlocking a phone, searching Google, or opening a transit app every time you want to check the next tram, bus, or train, the display shows the next departures at a glance with very low power consumption.
 
@@ -6,13 +10,13 @@ This project turns a small ESP32-based ePaper device into a dedicated public tra
 
 ![image info](./images/mini-departure-monitor-details.png)
 
-The firmware runs on an ESP32S3 embedded on the Seeed XIAO ePaper Display EE04 Board and fetches live departure information for up to four configured stops in the service area of the **VRS (Verkehrsverbund Rhein-Sieg)**.
+The firmware runs on an ESP32S3 embedded on the Seeed XIAO ePaper Display EE04 Board and fetches live departure information for up to four configured stops in the service area of the **VRR (Verkehrsverbund Rhein-Ruhr)**.
 
-![image info](./images/VRS-area.png)
+![image info](./images/VRR_area_en.png)
 
 ## Disclaimer
 
-This is an independent hobby project. It is **not** affiliated with, endorsed by, sponsored by, or maintained by **VRS (Verkehrsverbund Rhein-Sieg)** or any transport operator. All trademarks, names, and data sources belong to their respective owners.
+This is an independent hobby project. It is **not** affiliated with, endorsed by, sponsored by, or maintained by **VRR (Verkehrsverbund Rhein-Ruhr)** or any transport operator. All trademarks, names, and data sources belong to their respective owners.
 
 ## What Problem This Solves
 
@@ -42,13 +46,13 @@ Typical use cases:
 
 ## Hardware
 
-| Item | Qty | Price (March 26) | Notes |
-| --- | ---: | --- | --- |
-| Seeed Studio XIAO ePaper Display Board EE04 | 1 | ca. 12€ | Main board used by this project; includes the XIAO ESP32S3 and the ePaper driver hardware |
-| Waveshare 2.9" Monochrome ePaper Display, 296 x 128 | 1 | ca. 9€ | The raw display panel only, used as the actual E-Ink screen rather than a complete controller module |
-| 3.7 V LiPo battery, 3700 mAh | 1 | ca. 5€ | Example battery used in the build; other 1-cell LiPo capacities are possible if connector, size, and fit work for your enclosure |
-| Battery extension cable | 1 | ca. 0,5€ | Used to connect the battery in the base to the board |
-| 3D Printed Parts | 1 | ca. 2€ | 3D Printed Enclosure |
+| Item | Prod-ID | Qty | Price (Dec 26) | Notes |
+| --- | --- | ---: | --- | --- |
+| Seeed Studio XIAO ePaper Display Board EE04 | SE-100075670 | 1 | ca. 12€ | Main board used by this project; includes the XIAO ESP32S3 and the ePaper driver hardware |
+| Waveshare 2.9" Monochrome ePaper Display, 296 x 128 | WS3-012563 | 1 | ca. 13€ | The raw display panel only, used as the actual E-Ink screen rather than a complete controller module |
+| 3.7 V LiPo battery, 1800 mAh | SOL-333284 | 1 | ca. 12€ | Example battery used in the build; other 1-cell LiPo capacities are possible if connector, size, and fit work for your enclosure |
+| Battery extension cable | B0CLJF96GX | 1 | ca. 5€ | Used to connect the battery in the base to the board |
+| 3D Printed Parts |  | 1x | ca. 2€ | 3D Printed Enclosure |
 
 - Display
   - `BUSY`: `GPIO4`
@@ -59,8 +63,8 @@ Typical use cases:
   - `MOSI`: `GPIO9`
 - Keys
   - `KEY1` station button: `GPIO2`
-  - `KEY2` setup key: `GPIO3`
-  - `KEY3` sleep key: `GPIO5`
+  - `KEY2` sleep key: `GPIO3`
+  - `KEY3` setup key: `GPIO5`
 - Battery sensing
   - `BAT_ADC`: `GPIO1`
   - `ADC_EN`: `GPIO6`
@@ -92,25 +96,25 @@ The button-alignment step is the fiddliest part of the assembly.
 
 ## Where The Departure Data Comes From
 
-The live departure data shown on the display is derived from publicly reachable VRS departure monitor pages and endpoints.
+The live departure data shown on the display is derived from publicly reachable VRR departure monitor pages and endpoints.
 
 The firmware accepts either of these URL patterns:
 
-- `https://www.vrs.de/am/s/<hash>`
-- `https://www.vrs.de/index.php?eID=tx_vrsinfo_departuremonitor&i=<hash>`
+- `https://abfahrtsmonitor.vrr.de/monitor/<32-stelliger Hash>`
+- `https://abfahrtsmonitor.vrr.de/?id=<id>#/monitor`
 
-Internally, the firmware extracts the 32-character stop hash and normalizes it to the JSON-producing VRS departure monitor endpoint:
+Internally, the firmware extracts the 32-character stop hash and normalizes it to the JSON-producing VRR departure monitor endpoint:
 
-`https://www.vrs.de/index.php?eID=tx_vrsinfo_departuremonitor&i=<hash>`
+`https://abfahrtsmonitor.vrr.de/?id=<id>#/monitor`
 
 In practice, that means:
 
-1. You can paste a normal VRS stop/departure-monitor link into the setup UI.
+1. You can paste a normal VRR stop/departure-monitor link into the setup UI.
 2. The firmware extracts the stop identifier.
 3. The device requests the corresponding departure monitor data over HTTPS.
 4. The JSON response is parsed and the next departures are rendered on the ePaper display.
 
-This project does **not** use an official SDK. It relies on the publicly accessible departure monitor endpoint currently used by the VRS website. If VRS changes that endpoint, response format, or access policy, this project may need updates.
+This project does **not** use an official SDK. It relies on the publicly accessible departure monitor endpoint currently used by the VRR website. If VRR changes that endpoint, response format, or access policy, this project may need updates.
 
 ## Features
 
@@ -144,20 +148,21 @@ The EE04 hardware keys are used like this:
   - Deep-sleep wake: wake the device; if multiple stations are configured, the wake also advances to the next station
   - Wi-Fi failure sleep: wake and retry Wi-Fi immediately
   - Setup mode, while awake: no dedicated action
-- `KEY2`: Settings icon ⚙️
-  - While awake: toggle between setup mode and sleep mode
-  - Deep-sleep wake: wake the device and toggle the mode on resume
-- `KEY3`: Moon icon ☾
+- `KEY2`: Moon icon ☾
   - Setup mode, while awake: switch to sleep mode
   - Sleep mode, while awake: enter indefinite deep sleep until a hardware key wakes the device
   - Deep-sleep wake: wake the device
   - Wi-Fi failure sleep: wake and retry Wi-Fi immediately
+- `KEY3`: Settings icon ⚙️
+  - While awake: toggle between setup mode and sleep mode
+  - Deep-sleep wake: wake the device and toggle the mode on resume
+
 
 Wi-Fi failure handling:
 
 - If saved Wi-Fi credentials cannot connect, the device shows a failure screen and enters deep sleep for one hour.
-- `KEY1`/Bus and `KEY3`/Sleep wake the device and retry Wi-Fi immediately.
-- `KEY2`/Setup wakes the device into setup mode so the Wi-Fi settings can be changed.
+- `KEY1`/Bus and `KEY2`/Sleep wake the device and retry Wi-Fi immediately.
+- `KEY3`/Setup wakes the device into setup mode so the Wi-Fi settings can be changed.
 - Timer wake retries Wi-Fi automatically every hour until the connection succeeds or setup is opened.
 
 ## Power Modes
@@ -251,7 +256,7 @@ monitor_port = /dev/cu.usbmodem*
 5. In the setup UI:
    - select your home Wi-Fi
    - enter the Wi-Fi password
-   - add one or more VRS station URLs
+   - add one or more VRR station URLs
    - choose the power mode
    - choose the refresh interval
    - configure the optional night sleep window
@@ -333,4 +338,4 @@ The firmware persists the following values in NVS:
 
 The project code in this repository is licensed under the MIT License. See `LICENSE`.
 
-The VRS name, logos, and any third-party brands or transit data remain the property of their respective owners. This repository does not grant trademark rights or claim ownership over those assets.
+The VRR name, logos, and any third-party brands or transit data remain the property of their respective owners. This repository does not grant trademark rights or claim ownership over those assets.
