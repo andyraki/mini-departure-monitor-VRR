@@ -6,7 +6,7 @@ This software is based on https://github.com/mytzn/mini-departure-monitor (VRS).
 
 This project turns a small ESP32-based ePaper device into a dedicated public transit departure board for your home or desk. Instead of unlocking a phone, searching Google, or opening a transit app every time you want to check the next tram, bus, or train, the display shows the next departures at a glance with very low power consumption.
 
-![image info](./images/mini-departure-monitor.png)
+![image info](./images/mini-departure-monitor.jpg)
 
 ![image info](./images/mini-departure-monitor-details.png)
 
@@ -69,7 +69,7 @@ Typical use cases:
   - `BAT_ADC`: `GPIO1`
   - `ADC_EN`: `GPIO6`
 
-## Assembly And 3D Printing
+## 3D Printing & Assembly
 
 The printable enclosure and ready-made print profiles are published on MakerWorld:
 
@@ -80,19 +80,7 @@ Print guidance from that page:
 - Main enclosure profile: `0.16 mm` layer height, `2` walls, `10%` infill, `3` plates
 - Separate button print profiles are provided for both `0.4 mm` and `0.2 mm` nozzles
 
-Assembly sequence from the MakerWorld model page:
-
-1. Print all parts and connect the Wi-Fi antenna to the EE04 board.
-2. Feed the battery extension cable through the enclosure tube/opening and route it through the battery compartment before continuing.
-3. Insert the 2.9" ePaper panel with its cable extension attached.
-4. Press in the printed display holder so the panel sits flush at the front.
-5. Place the board on the printed backplate and connect the battery extension to the board. Check the battery extension polarity first; the MakerWorld listing notes that you may need to swap it.
-6. Put tape over the button slots and stick the printed buttons to the tape from the inside to hold them in position temporarily.
-7. Carefully slide the backplate and board assembly into the enclosure so the board buttons line up with the printed buttons and remain pressable.
-8. Connect the battery and close the battery lid.
-9. Flash the firmware to the board.
-
-The button-alignment step is the fiddliest part of the assembly.
+[Assembly sequence](/docs/assembly.md)
 
 ## Where The Departure Data Comes From
 
